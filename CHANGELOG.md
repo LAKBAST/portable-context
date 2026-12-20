@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Concurrent SessionStart hooks, saves, and scans serialize Git operations per context repository, including team and isolated private repos. Busy hooks fall back to local context with a warning after a bounded wait, and locks left by dead processes are recovered automatically.
+
 ## [0.6.0] - 2026-11-23
 
 ### Added
