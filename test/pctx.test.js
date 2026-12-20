@@ -1,11 +1,12 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildContext } from '../src/context.js';
+import { withGitLock } from '../src/repo-lock.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'pctx.js');
@@ -88,6 +89,15 @@ function pctx(device, args, { input = '', cwd } = {}) {
     timeout: 90_000,
   });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
+}
+
+function pctxAsync(device, args, input = '') {
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [BIN, ...args], {
+      env: device.env, cwd: device.work, timeout: 90_000,
+    }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
+    child.stdin.end(input);
+  });
 }
 
 function setup(device, sandbox, extra = []) {
@@ -349,6 +359,105 @@ test('hook tolerates empty stdin', () => {
 });
 
 // ---------------------------------------------------------------- sync / scan
+
+function slowGitHook(dir, name) {
+  const file = path.join(dir, '.git', 'hooks', name);
+  write(file, '#!/bin/sh\nsleep 2\n');
+  fs.chmodSync(file, 0o755);
+}
+
+test('concurrent saves and scans of personal and team repos preserve both commits', async () => {
+  const sb = makeSandbox();
+  const a = makeDevice(sb, 'laptop');
+  setup(a, sb);
+  const teamRemote = makeRemote(sb, 'team');
+  teamAdd(a, 'studio', teamRemote);
+  const teamDir = path.join(a.pctxHome, 'teams', 'studio');
+  for (const dir of [a.context, teamDir]) {
+    write(path.join(dir, 'projects', 'app.md'), 'Concurrent save\n');
+    slowGitHook(dir, 'pre-commit');
+  }
+
+  const results = await Promise.all([
+    pctxAsync(a, ['sync']),
+    pctxAsync(a, ['sync']),
+    pctxAsync(a, ['scan']),
+  ]);
+  for (const result of results) assert.equal(result.status, 0, result.stderr);
+  for (const [dir, remote] of [[a.context, sb.remote], [teamDir, teamRemote]]) {
+    assert.ok(remoteFilesOf(remote).includes('projects/app.md'));
+    assert.equal(git(['-C', dir, 'rev-list', '--count', 'HEAD']).stdout.trim(), '2');
+    assert.equal(git(['-C', dir, 'status', '--porcelain']).stdout.trim(), '');
+    assert.ok(!fs.existsSync(path.join(dir, '.git', 'pctx-sync.lock')));
+  }
+});
+
+test('simultaneous SessionStart hooks serialize a real rebase and push', async () => {
+  const sb = makeSandbox();
+  const a = makeDevice(sb, 'laptop');
+  const b = makeDevice(sb, 'desktop');
+  setup(a, sb);
+  setup(b, sb);
+  const cfgFile = path.join(a.pctxHome, 'config.json');
+  write(cfgFile, JSON.stringify({ ...readJson(cfgFile), hookRefreshSeconds: 0 }));
+  write(path.join(a.context, 'projects', 'local.md'), 'Local commit\n');
+  git(['-C', a.context, 'add', '-A']);
+  git(['-C', a.context, 'commit', '-m', 'local commit']);
+  write(path.join(b.context, 'AGENTS.md'), 'Remote profile update\n');
+  assert.equal(pctx(b, ['sync']).status, 0);
+  slowGitHook(a.context, 'pre-rebase');
+
+  const input = JSON.stringify({ cwd: a.work });
+  const results = await Promise.all([
+    pctxAsync(a, ['hook'], input),
+    pctxAsync(a, ['hook', '--format', 'antigravity'], input),
+    pctxAsync(a, ['sync']),
+  ]);
+  for (const result of results) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /WARNING|Portable context unavailable/);
+  }
+  for (const result of results.slice(0, 2)) assert.match(result.stdout, /Remote profile update/);
+  assert.ok(remoteFiles(sb).includes('projects/local.md'));
+  assert.equal(remoteHead(sb), localHead(a));
+  assert.equal(git(['-C', a.context, 'status', '--porcelain']).stdout.trim(), '');
+});
+
+test('a busy hook warns and reads local context; abandoned lock is recovered by concurrent hooks', async () => {
+  const sb = makeSandbox();
+  const a = makeDevice(sb, 'laptop');
+  setup(a, sb);
+  write(path.join(a.context, 'AGENTS.md'), 'Local profile while busy\n');
+  const gitDir = path.join(a.context, '.git');
+  const lock = path.join(gitDir, 'pctx-sync.lock');
+  withGitLock(gitDir, () => {
+    const start = Date.now();
+    const result = hook(a, a.work);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /WARNING:.*timed out waiting for the sync lock/);
+    assert.match(result.stdout, /Local profile while busy/);
+    assert.ok(Date.now() - start < 25_000, 'lock wait must fit the hook budget');
+    assert.equal(hookCacheFiles(a).length, 0);
+    assert.ok(fs.existsSync(lock), 'a live owner must retain the lock');
+  }, { waitMs: 0 });
+
+  // Exiting inside the critical section bypasses finally, as an abrupt termination would.
+  const locker = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { withGitLock } from './src/repo-lock.js';
+     withGitLock(process.argv[1], () => process.exit(0), { waitMs: 0 });`, gitDir],
+  { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(locker.status, 0, locker.stderr);
+  assert.ok(fs.existsSync(lock));
+  const input = JSON.stringify({ cwd: a.work });
+  const results = await Promise.all([pctxAsync(a, ['hook'], input), pctxAsync(a, ['hook'], input)]);
+  for (const result of results) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /WARNING|Portable context unavailable/);
+    assert.match(result.stdout, /Local profile while busy/);
+  }
+  assert.ok(!fs.existsSync(lock));
+  assert.equal(hookCacheFiles(a).length, 1);
+});
 
 test('sync reports up-to-date when nothing changed', () => {
   const sb = makeSandbox();

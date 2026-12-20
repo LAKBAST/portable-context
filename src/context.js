@@ -26,6 +26,7 @@ import {
   validatePrivateDestination,
 } from './identity.js';
 import { resolveScanRules, scanDiff } from './secrets.js';
+import { withGitLock } from './repo-lock.js';
 
 export {
   hasScopeRules,
@@ -47,6 +48,8 @@ const HOOK_BUDGET = 25_000;
 const MIN_REFRESH_TIME = 2_000;
 // Pull plus push must stay under the 30s SessionStart hook timeout.
 const REFRESH_PUSH_TIMEOUT = 10_000;
+const HOOK_LOCK_WAIT = 5_000;
+const SYNC_LOCK_WAIT = 30_000;
 const SYNC_PUSH_TIMEOUT = 60_000;
 const CLONE_TIMEOUT = 120_000;
 const DECISIONS_INDEX_MAX_ITEMS = 20;
@@ -98,6 +101,15 @@ function firstLine(text) {
       .map((line) => line.trim())
       .find(Boolean) ?? ''
   );
+}
+
+function withRepoLock(dir, operation, { deadline = Infinity, waitMs = SYNC_LOCK_WAIT } = {}) {
+  // Use Git's common directory so aliases and linked worktrees share the lock.
+  const common = git(dir, ['rev-parse', '--git-common-dir']);
+  if (!common.ok) throw new Error(`Could not locate Git directory: ${redactText(firstLine(common.stderr))}`);
+  return withGitLock(resolve(dir, common.stdout.trim()), operation, {
+    waitMs: Math.min(waitMs, deadline - Date.now()),
+  });
 }
 
 function identityArgs(dir) {
@@ -212,7 +224,7 @@ function push(dir, timeout, { isolated = false } = {}) {
 }
 
 // `deadline` (a Date.now() value) shortens the git timeouts so several repos fit in one hook run.
-export function refresh(dir, deadline = Infinity, { isolated = false } = {}) {
+function refreshLocked(dir, deadline, { isolated }) {
   const left = () => deadline - Date.now();
   if (left() < MIN_REFRESH_TIME) return { ok: false, message: 'Not refreshed: no time left in the session hook' };
   const pulled = pullRebase(dir, Math.min(PULL_TIMEOUT, left()), { isolated });
@@ -224,6 +236,10 @@ export function refresh(dir, deadline = Infinity, { isolated = false } = {}) {
     if (!pushed.ok) return pushed;
   }
   return { ok: true };
+}
+
+export function refresh(dir, deadline = Infinity, { isolated = false } = {}) {
+  return hookRefresh(dir, deadline, { isolated, intervalSeconds: 0 });
 }
 
 export function hookDeadline(start = Date.now()) {
@@ -273,20 +289,29 @@ function writeRefreshTimestamp(dir, nowMs = Date.now()) {
   }
 }
 
-// Reuses `refresh` while enforcing `compact` local-only mode and the per-clone `hookRefreshSeconds` interval.
+// Enforces `compact` local-only mode and the per-clone `hookRefreshSeconds` interval.
 export function hookRefresh(
   dir,
   deadline = Infinity,
   { isolated = false, compact = false, intervalSeconds = DEFAULT_HOOK_REFRESH_SECONDS, now } = {},
 ) {
   if (compact) return { ok: true, skipped: true };
-  const checkNow = now ?? Date.now();
-  if (intervalSeconds > 0 && existsSync(join(dir, '.git')) && isRefreshFresh(dir, intervalSeconds, checkNow)) {
-    return { ok: true, skipped: true };
+  const fresh = () => intervalSeconds > 0 && existsSync(join(dir, '.git')) && isRefreshFresh(dir, intervalSeconds, now ?? Date.now());
+  if (fresh()) return { ok: true, skipped: true };
+  if (deadline - Date.now() < MIN_REFRESH_TIME) {
+    return { ok: false, message: 'Not refreshed: no time left in the session hook' };
   }
-  const result = refresh(dir, deadline, { isolated });
-  if (result.ok && intervalSeconds > 0) writeRefreshTimestamp(dir, now ?? Date.now());
-  return result;
+  try {
+    return withRepoLock(dir, () => {
+      // Another hook may have refreshed while this one waited for the lock.
+      if (fresh()) return { ok: true, skipped: true };
+      const result = refreshLocked(dir, deadline, { isolated });
+      if (result.ok && intervalSeconds > 0) writeRefreshTimestamp(dir, now ?? Date.now());
+      return result;
+    }, { deadline: deadline - MIN_REFRESH_TIME, waitMs: HOOK_LOCK_WAIT });
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
 }
 
 // ---------------------------------------------------------------- teams & scope
@@ -1303,7 +1328,7 @@ function repoScanRulesForDir(config, dir) {
   return [];
 }
 
-export function stagedFindings(dir, { rules = [] } = {}) {
+function stagedFindings(dir, { rules = [] } = {}) {
   const resolvedRules = resolveScanRules(rules, 'scanRules');
   const add = git(dir, ['add', '-A']);
   if (!add.ok) throw new Error(`git add failed: ${redactText(firstLine(add.stderr))}`);
@@ -1317,6 +1342,16 @@ export function stagedFindings(dir, { rules = [] } = {}) {
   return scanDiff(diff.stdout, { rules: resolvedRules });
 }
 
+export function scan(dir, { rules = [] } = {}) {
+  return withRepoLock(dir, () => {
+    try {
+      return stagedFindings(dir, { rules });
+    } finally {
+      git(dir, ['reset', '-q']);
+    }
+  });
+}
+
 function commitStaged(dir, message) {
   if (!git(dir, ['status', '--porcelain']).stdout.trim()) return { committed: false };
   const commit = git(dir, [...identityArgs(dir), 'commit', '-q', '-m', message]);
@@ -1328,18 +1363,16 @@ function commitStaged(dir, message) {
 }
 
 export function sync(config, message, dir = config.contextDir, { isolated = false, rules } = {}) {
-  let resolvedRules;
   try {
-    resolvedRules = resolveScanRules(rules !== undefined ? rules : repoScanRulesForDir(config, dir), 'scanRules');
+    const resolvedRules = resolveScanRules(rules !== undefined ? rules : repoScanRulesForDir(config, dir), 'scanRules');
+    return withRepoLock(dir, () => syncLocked(config, message, dir, { isolated, rules: resolvedRules }));
   } catch (err) {
     return { status: 'error', message: err.message };
   }
-  let findings;
-  try {
-    findings = stagedFindings(dir, { rules: resolvedRules });
-  } catch (err) {
-    return { status: 'error', message: err.message };
-  }
+}
+
+function syncLocked(config, message, dir, { isolated, rules }) {
+  const findings = stagedFindings(dir, { rules });
   if (findings.length) {
     git(dir, ['reset', '-q']);
     return { status: 'blocked', findings };

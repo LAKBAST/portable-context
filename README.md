@@ -184,6 +184,7 @@ To avoid repeated `git pull` / `git push` runs when sessions open, resume, or cl
 - Only a refresh that completes cleanly (including pushing any pending local commits) updates that clone's timestamp; failed refreshes are not cached and are retried on the next non-compact hook.
 - **Compaction (`source: "compact"`)**: when Claude Code or Codex invokes the SessionStart hook for compaction, `pctx hook` skips all `pull`, `fetch`, and `push` operations across every repo (even when the cache is empty or `hookRefreshSeconds` is `0`) and outputs only the local context for the active scope.
 - **Manual `pctx sync`**: `pctx sync` ignores `hookRefreshSeconds` and the hook cache and always scans, commits, pulls, and pushes explicitly when run.
+- **Concurrent agents**: refreshes, `pctx sync`, and `pctx scan` share an inter-process lock in each repository's Git metadata (`pctx-sync.lock`), including team and isolated private repos. Hooks wait up to 5 seconds per busy repo, within the shared hook budget. If the lock is still busy, the hook prints the local context with a warning and exits successfully; the next eligible hook retries the refresh. Manual sync and scan wait up to 30 seconds per repo and report an error if the lock is still busy. Abandoned locks are recovered when the owning process is no longer running. This works on Linux, macOS, and Windows without additional dependencies.
 
 ## Isolated teams and private destinations
 

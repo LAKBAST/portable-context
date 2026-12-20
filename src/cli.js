@@ -18,11 +18,11 @@ import {
   resolveHookRefreshSeconds,
   resolveScope,
   saveConfig,
+  scan,
   sessionPath,
   setupContextRepo,
   shareProject,
   slug,
-  stagedFindings,
   sync,
   TEAM_TEMPLATE_DIR,
   teamList,
@@ -539,12 +539,7 @@ function runScan(values) {
   let code = 0;
   for (const { label, dir, scanRules } of all) {
     const prefix = all.length > 1 ? `${label}: ` : '';
-    let findings;
-    try {
-      findings = stagedFindings(dir, { rules: scanRules });
-    } finally {
-      git(dir, ['reset', '-q']);
-    }
+    const findings = scan(dir, { rules: scanRules });
     if (!findings.length) {
       console.log(`${prefix}clean`);
       continue;
