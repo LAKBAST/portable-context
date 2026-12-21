@@ -1167,7 +1167,7 @@ test('isolated --private fails with no path when privateDir is missing or invali
 
   // Symlink pointing privateDir at personal contextDir: rejected!
   const linkToPersonal = path.join(alex.pctxHome, 'link-personal');
-  fs.symlinkSync(alex.context, linkToPersonal);
+  fs.symlinkSync(alex.context, linkToPersonal, process.platform === 'win32' ? 'junction' : 'dir');
   updateConfig(alex, (cfg) => {
     cfg.teams[0].privateDir = linkToPersonal;
   });
@@ -1498,7 +1498,7 @@ test('isolated push destination validation blocks pushurl/pushRemote leaks and p
 
   // 1) Multiple pushurls on privateDir where one is a file:// symlink to the personal bare repo.
   const linkToPersonalRemote = path.join(sb.root, 'personal-link.git');
-  fs.symlinkSync(sb.remote, linkToPersonalRemote);
+  fs.symlinkSync(sb.remote, linkToPersonalRemote, process.platform === 'win32' ? 'junction' : 'dir');
   git(['-C', acmePrivDir, 'config', '--add', 'remote.origin.pushurl', acmePrivRemote]);
   git(['-C', acmePrivDir, 'config', '--add', 'remote.origin.pushurl', `file://${linkToPersonalRemote}`]);
 
