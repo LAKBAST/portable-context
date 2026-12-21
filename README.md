@@ -186,6 +186,31 @@ To avoid repeated `git pull` / `git push` runs when sessions open, resume, or cl
 - **Manual `pctx sync`**: `pctx sync` ignores `hookRefreshSeconds` and the hook cache and always scans, commits, pulls, and pushes explicitly when run.
 - **Concurrent agents**: refreshes, `pctx sync`, and `pctx scan` share an inter-process lock in each repository's Git metadata (`pctx-sync.lock`), including team and isolated private repos. Hooks wait up to 5 seconds per busy repo, within the shared hook budget. If the lock is still busy, the hook prints the local context with a warning and exits successfully; the next eligible hook retries the refresh. Manual sync and scan wait up to 30 seconds per repo and report an error if the lock is still busy. Abandoned locks are recovered when the owning process is no longer running. This works on Linux, macOS, and Windows without additional dependencies.
 
+## Scheduled review (optional)
+
+`pctx review` looks for local Claude Code and Codex sessions whose last activity is on a later calendar day than the project's last saved session (or for projects with no saved sessions). It also reports missing project notes, respecting the same repository scope and declared aliases as the hook. Sessions without a resolvable project, including sessions outside a git repository (such as scratch folders) or in the context or team repos, are counted separately. The review uses file modification times and session metadata, so it cannot determine whether a conversation contained work worth saving. It runs locally without AI, does not save sessions, and does not sync anything. Antigravity's SQLite and protobuf session storage is not supported in this version.
+
+Run the review manually at any time:
+
+```sh
+pctx review
+pctx review --since 2026-12-14
+pctx review --json
+```
+
+By default, the review looks at files modified after its last run, or during the past seven days on the first run. `--since YYYY-MM-DD` starts at midnight in the local time zone. The local `~/.pctx/review/state.json` and `~/.pctx/review/report.json` files record the last run and its findings. They contain session metadata (source, filename, working directory, dates and counts) only, with no transcript content. The report stays outside the context repo. `PCTX_CLAUDE_DIR` and `PCTX_CODEX_DIR` can override the default `~/.claude` and `~/.codex` session roots.
+
+Scheduling is disabled by default and is configured independently on each device. Enable it with:
+
+```sh
+pctx review enable                            # daily at 21:00
+pctx review enable --every weekly --at 09:00  # Mondays at 09:00
+pctx review status
+pctx review disable
+```
+
+This registers a task named `pctx-review` in Windows Task Scheduler, or a marked entry in the user's crontab on Linux and macOS, which runs `pctx review --quiet` (on Windows through a headless console host, so no window opens). Running `enable` again replaces that schedule. The device settings live in `~/.pctx/config.json` under `"review": { "enabled": true, "every": "daily", "at": "21:00" }`. The hook reads the latest report when enabled and prints a short reminder for the current project and a count of other projects with findings in its scope. It never runs the review itself. `pctx doctor` shows the review state. Disabling or uninstalling removes the scheduled task and keeps the local report and state.
+
 ## Isolated teams and private destinations
 
 You can optionally isolate any team by binding it to exact remotes or explicit namespaces on any Git server, with an optional dedicated private repo (`privateDir`) completely separate from your personal context repo:
@@ -251,12 +276,15 @@ How isolated teams behave across commands:
 | `pctx team share <name> [--project] [--cwd]` | Share a project with a team by creating its notes in the team repo |
 | `pctx team remove <name>` / `pctx team list` | Stop loading a team (its clone is kept) / list teams |
 | `pctx install` | Install the hook and skill into Claude Code, Codex and Antigravity, and the Codex rule for `pctx sync` |
-| `pctx uninstall` | Remove the hook, skill and Codex rule that pctx installed |
-| `pctx doctor` | Check the configuration, scope rules, private destinations, and installation |
+| `pctx uninstall` | Remove the hook, skill, Codex rule and scheduled review that pctx installed |
+| `pctx doctor` | Check the configuration, scope rules, private destinations, integrations, and review state |
 | `pctx hook [--format antigravity]` | SessionStart hook: reads `{cwd}` (or Antigravity's `workspacePaths`) JSON on stdin, refreshes each active-scope repo if its `hookRefreshSeconds` interval (default `120` s) elapsed (skipped when `source` is `"compact"`), prints context (as `injectSteps` JSON with `--format antigravity`). Always exits 0 |
 | `pctx session-path [--project] [--cwd] [--team] [--private]` | Print a new session file path and create `sessions/` (in the team repo for a shared/isolated project; `--private` uses your personal repo or the isolated team's `privateDir`) |
 | `pctx sync [-m] [--cwd] [--team]` | Scan, commit, pull and push the active scope (personal + non-isolated teams, or the isolated team + its `privateDir`). Prints `synced` or `up-to-date` |
 | `pctx scan [--cwd] [--team]` | Scan pending changes in the active scope for secrets and configured rules: `clean` or findings |
+| `pctx review [--since YYYY-MM-DD] [--json] [--quiet]` | Review local agent sessions for unsaved work (exit 0 even with findings) |
+| `pctx review enable [--every daily\|weekly] [--at HH:MM]` | Enable or replace the scheduled review on this device |
+| `pctx review disable` / `pctx review status` | Remove the schedule / show settings, task registration, last run and finding count |
 
 `sync` exit codes: 0 success; 2 a possible secret or configured personal-data match was found (nothing is committed or pushed in that repo, findings are listed as `file:line (rule)` without the value); 1 pull or push failed (`local-only: ...` on stderr, the commit is kept locally). With teams, the worst result of all repos sets the exit code.
 
@@ -332,7 +360,7 @@ pctx uninstall
 npm uninstall -g @lakbast/portable-context
 ```
 
-This removes the hook and skill. Your context repo and `~/.pctx` are left in place; delete them yourself if you want them gone.
+This removes the hook, skill, Codex rule and scheduled review. Your context repo and `~/.pctx` (including any review report and state) are left in place; delete them yourself if you want them gone.
 
 ## Tests
 
