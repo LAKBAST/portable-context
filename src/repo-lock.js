@@ -47,9 +47,17 @@ function reclaimAbandonedLock(lock) {
 // Publish a directory already containing its unique owner marker with one rename.
 // This works on Windows and POSIX and leaves no gap with an ownerless live lock.
 export function withGitLock(gitDir, operation, { waitMs }) {
-  const lock = join(gitDir, 'pctx-sync.lock');
-  const candidate = mkdtempSync(join(gitDir, `pctx-sync-${process.pid}-`));
-  const owner = basename(candidate).replace('pctx-sync-', 'owner-');
+  return withDirectoryLock(gitDir, operation, {
+    waitMs,
+    name: 'pctx-sync',
+    busyMessage: 'Context repository is busy: timed out waiting for the sync lock; retry later',
+  });
+}
+
+export function withDirectoryLock(dir, operation, { waitMs, name, busyMessage }) {
+  const lock = join(dir, `${name}.lock`);
+  const candidate = mkdtempSync(join(dir, `${name}-${process.pid}-`));
+  const owner = basename(candidate).replace(`${name}-`, 'owner-');
   const until = performance.now() + Math.max(0, waitMs);
   let acquired = false;
   try {
@@ -63,7 +71,7 @@ export function withGitLock(gitDir, operation, { waitMs }) {
         if (!CONTENTION_ERRORS.includes(err.code)) throw err;
         reclaimAbandonedLock(lock);
         const remaining = until - performance.now();
-        if (remaining <= 0) throw new Error('Context repository is busy: timed out waiting for the sync lock; retry later');
+        if (remaining <= 0) throw new Error(busyMessage);
         Atomics.wait(sleeper, 0, 0, Math.min(RETRY_MS, remaining));
       }
     }

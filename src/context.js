@@ -939,7 +939,7 @@ function resolveSafeSubdir(repoDir, subdir) {
   return dir;
 }
 
-function isSafeRepoFile(repoDir, file) {
+export function isSafeRepoFile(repoDir, file) {
   if (!existsSync(file)) return false;
   try {
     if (!statSync(file).isFile()) return false;
@@ -1122,7 +1122,7 @@ function calendarDayNumber(year, month, day) {
   return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
 }
 
-function parseSessionDate(filename) {
+export function parseSessionDate(filename) {
   const match = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})-(.+)\.md$/.exec(filename);
   if (!match) return null;
   const year = Number(match[1]);
@@ -1145,7 +1145,7 @@ function parseSessionDate(filename) {
   };
 }
 
-function latestProjectSave(repos, projectId, todayNumber) {
+export function latestProjectSave(repos, projectId, todayNumber) {
   let latest = null;
   for (const { dir, alias } of repos) {
     const sessionsDir = resolveSafeSubdir(dir, 'sessions');
@@ -1162,9 +1162,17 @@ function latestProjectSave(repos, projectId, todayNumber) {
   return latest;
 }
 
+export function localCalendarDay(date) {
+  return calendarDayNumber(date.getFullYear(), date.getMonth() + 1, date.getDate());
+}
+
+export function localDateString(date) {
+  return new Date(localCalendarDay(date) * 86_400_000).toISOString().slice(0, 10);
+}
+
 function staleSaveReminder(repos, projectId, staleSaveDays, now) {
   if (!projectId || staleSaveDays === 0) return [];
-  const todayNumber = calendarDayNumber(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const todayNumber = localCalendarDay(now);
   const latest = latestProjectSave(repos, projectId, todayNumber);
   if (!latest) return [];
   const ageDays = todayNumber - latest.dayNumber;
@@ -1188,7 +1196,68 @@ function excludedNames(projectId, alias) {
   return excluded;
 }
 
+// The same repositories and per-repo aliases are used by the hook and review.
+export function projectContextRepos(config, resolved, { privateUsable = false } = {}) {
+  const { projectId, team, isolatedTeam, alias } = resolved;
+  if (resolved.scopeKind === 'isolated' && isolatedTeam) {
+    return [
+      { label: `team ${isolatedTeam.name}`, dir: isolatedTeam.dir, alias, heading: `Team ${isolatedTeam.name} decisions for ${projectId}` },
+      ...(privateUsable
+        ? [{ label: `private ${isolatedTeam.name}`, dir: isolatedTeam.privateDir, alias, heading: `Your private decisions for ${projectId}` }]
+        : []),
+    ];
+  }
+  const personalAlias = team
+    ? Object.entries(config.aliases ?? {}).find(
+        ([, remote]) => resolved.display && parseRemote(remote, { allowShorthand: true })?.canonical === resolved.display,
+      )?.[0]
+    : alias;
+  return [
+    { label: 'personal', dir: config.contextDir, alias: personalAlias, heading: `${team ? 'Your private decisions for' : 'Project decisions:'} ${projectId}` },
+    ...(team
+      ? [{ label: `team ${team.name}`, dir: team.dir, alias, heading: `Team ${team.name} decisions for ${projectId}` }]
+      : []),
+  ];
+}
+
+export function reviewScopeKey(resolved) {
+  return resolved.scopeKind === 'isolated' ? `isolated:${resolved.isolatedTeam.name}` : 'personal';
+}
+
+function reviewWarnings(config, resolved, { privateUsable = false, now = new Date() } = {}) {
+  if (config.review?.enabled !== true || resolved.conflict || !resolved.projectId) return [];
+  try {
+    const report = JSON.parse(readFileSync(join(configDir(), 'review', 'report.json'), 'utf8'));
+    if (typeof report?.since !== 'string') return [];
+    const since = localDateString(new Date(report.since));
+    if (!Array.isArray(report.findings) || !report.findings.every((finding) =>
+      finding && typeof finding.scope === 'string' && typeof finding.projectId === 'string' &&
+      ['unsaved', 'missing-project-file'].includes(finding.type) &&
+      Number.isSafeInteger(finding.sessionCount) && finding.sessionCount > 0)) return [];
+    const scope = reviewScopeKey(resolved);
+    const findings = report.findings.filter((finding) => finding.scope === scope);
+    const current = findings.filter((finding) => finding.projectId === resolved.projectId);
+    // A save made after the last review clears the warning without waiting for the next run.
+    const saved = latestProjectSave(projectContextRepos(config, resolved, { privateUsable }), resolved.projectId, localCalendarDay(now));
+    const unsaved = current.find((finding) => finding.type === 'unsaved' &&
+      !(saved && typeof finding.lastActivity === 'string' && saved.dayNumber >= localCalendarDay(new Date(finding.lastActivity))));
+    const others = new Set(findings.filter((finding) => finding.projectId !== resolved.projectId).map((finding) => finding.projectId));
+    const lines = [];
+    if (unsaved) {
+      const unit = unsaved.sessionCount === 1 ? 'session' : 'sessions';
+      lines.push(`REVIEW: ${unsaved.sessionCount} unsaved ${unit} for ${resolved.projectId} since ${since} (pctx review for details).`);
+    } else if (current.some((finding) => finding.type === 'missing-project-file')) {
+      lines.push(`REVIEW: Missing project notes for ${resolved.projectId} (pctx review for details).`);
+    }
+    if (others.size) lines.push(`REVIEW: ${others.size} other ${others.size === 1 ? 'project has' : 'projects have'} unsaved work or missing notes.`);
+    return lines;
+  } catch {
+    return [];
+  }
+}
+
 function buildIsolatedContext(
+  config,
   team,
   resolved,
   teamResults,
@@ -1208,12 +1277,7 @@ function buildIsolatedContext(
   }
   const teamSessions = recentSessions(team.dir, projectId, resolved.alias);
   const privateSessions = privateUsable ? recentSessions(team.privateDir, projectId, resolved.alias) : [];
-  const contextRepos = [
-    { label: `team ${team.name}`, dir: team.dir, alias: resolved.alias, heading: `Team ${team.name} decisions for ${projectId}` },
-    ...(privateUsable
-      ? [{ label: `private ${team.name}`, dir: team.privateDir, alias: resolved.alias, heading: `Your private decisions for ${projectId}` }]
-      : []),
-  ];
+  const contextRepos = projectContextRepos(config, resolved, { privateUsable });
   return [
     `# Portable context (team ${team.name})`,
     `Team repo: ${team.dir}`,
@@ -1221,6 +1285,7 @@ function buildIsolatedContext(
     ...warningLine(`team ${team.name}`, teamResults[team.name]),
     ...(team.privateDir ? warningLine(`private ${team.name}`, privateResult) : []),
     ...staleSaveReminder(contextRepos, projectId, staleSaveDays, now),
+    ...reviewWarnings(config, resolved, { privateUsable, now }),
     ...(privateUsable ? profileSection(team.privateDir, `Your private profile (team ${team.name})`, limits.profile) : []),
     ...teamProjectSections(team.privateDir, team, projectId, resolved.display, resolved.alias, {
       includePrivate: privateUsable,
@@ -1244,7 +1309,7 @@ export function buildContext(config, cwd, syncResult, teamResults = {}, extra = 
   const now = extra.now instanceof Date ? extra.now : new Date();
   const resolved = extra.resolved ?? resolveScope(config, { cwd, allowConflict: true });
   if (resolved.scopeKind === 'isolated' && resolved.isolatedTeam && !resolved.conflict) {
-    return buildIsolatedContext(resolved.isolatedTeam, resolved, teamResults, extra.privateResult, limits, staleSaveDays, now);
+    return buildIsolatedContext(config, resolved.isolatedTeam, resolved, teamResults, extra.privateResult, limits, staleSaveDays, now);
   }
   if (resolved.conflict && (resolved.scopeKind === 'isolated' || resolved.isolatedTeam)) {
     return `Portable context unavailable: ${resolved.conflict}`;
@@ -1265,18 +1330,8 @@ export function buildContext(config, cwd, syncResult, teamResults = {}, extra = 
     ? [`Team repos: ${nonIsolatedTeams.map((t) => `${t.name} (${t.dir})`).join(', ')}`]
     : [];
   const teamSessions = team ? recentSessions(team.dir, projectId, resolved.alias) : [];
-  const personalAlias = team
-    ? Object.entries(config.aliases ?? {}).find(
-        ([, remote]) => resolved.display && parseRemote(remote, { allowShorthand: true })?.canonical === resolved.display,
-      )?.[0]
-    : resolved.alias;
-  // A team alias applies to that team's notes and sessions only.
-  const contextRepos = [
-    { label: 'personal', dir, alias: personalAlias, heading: `${team ? 'Your private decisions for' : 'Project decisions:'} ${projectId}` },
-    ...(team
-      ? [{ label: `team ${team.name}`, dir: team.dir, alias: resolved.alias, heading: `Team ${team.name} decisions for ${projectId}` }]
-      : []),
-  ];
+  const contextRepos = projectContextRepos(config, resolved);
+  const personalAlias = contextRepos[0].alias;
   return [
     '# Portable context',
     `Context repo: ${dir}`,
@@ -1285,6 +1340,7 @@ export function buildContext(config, cwd, syncResult, teamResults = {}, extra = 
     ...nonIsolatedTeams.flatMap((t) => warningLine(`team ${t.name}`, teamResults[t.name])),
     ...(resolved.conflict ? [`WARNING: ${resolved.conflict}. Tell the user.`] : []),
     ...staleSaveReminder(contextRepos, projectId, staleSaveDays, now),
+    ...reviewWarnings(config, resolved, { now }),
     ...profileSection(dir, 'Profile', limits.profile),
     ...(team
       ? teamProjectSections(dir, team, projectId, resolved.display, resolved.alias, {

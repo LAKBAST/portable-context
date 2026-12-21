@@ -30,6 +30,9 @@ import {
   validatePrivateDestination,
 } from './context.js';
 import { install, removeSkill, status, uninstall } from './integrations.js';
+import { resolveReviewConfig } from './identity.js';
+import { formatReview, reviewStatusData, runReview } from './review.js';
+import { isReviewTaskRegistered, registerReviewTask, removeReviewTask } from './scheduler.js';
 import { isPersonalDataRule } from './secrets.js';
 
 const DEFAULT_SKILL = 'save-context';
@@ -48,8 +51,8 @@ Commands:
   team list      List the teams on this device
   install        Install the hook and skill for Claude Code, Codex and Antigravity
                  (plus a Codex rule that lets pctx sync run without approval)
-  uninstall      Remove the hook, skill and rule (never touches the context repo)
-  doctor         Show device, context repo and integration state
+  uninstall      Remove the hook, skill, rule and scheduled review
+  doctor         Show device, context repo, integration and review state
   hook [--format antigravity]
                  SessionStart hook: pull and print the context
   session-path [--project <name>] [--cwd <path>] [--team <name>] [--private]
@@ -58,7 +61,13 @@ Commands:
   sync [-m <message>] [--cwd <path>] [--team <name>]
                  Scan for secrets, commit, pull and push the active scope
   scan [--cwd <path>] [--team <name>]
-                 Scan pending changes in the active scope for secrets without committing`;
+                 Scan pending changes in the active scope for secrets without committing
+  review [--since YYYY-MM-DD] [--json] [--quiet]
+                 Review local agent sessions for unsaved work
+  review enable [--every daily|weekly] [--at HH:MM]
+                 Enable the scheduled review on this device (daily at 21:00 by default)
+  review disable Remove the scheduled review
+  review status  Show review settings, registered task and last report`;
 
 const OPTIONS = {
   dir: { type: 'string' },
@@ -76,6 +85,11 @@ const OPTIONS = {
   team: { type: 'string' },
   message: { type: 'string', short: 'm' },
   private: { type: 'boolean' },
+  since: { type: 'string' },
+  json: { type: 'boolean' },
+  quiet: { type: 'boolean' },
+  every: { type: 'string' },
+  at: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 };
 
@@ -286,13 +300,15 @@ function runInstall() {
   return 0;
 }
 
-function runUninstall() {
-  const removed = uninstall(loadConfig() ?? { skillName: DEFAULT_SKILL });
+function runUninstall(scheduler) {
+  const config = loadConfig();
+  if (config?.review !== undefined) disableReview(config, scheduler);
+  const removed = uninstall(config ?? { skillName: DEFAULT_SKILL });
   console.log(removed.length ? `Removed from: ${removed.join(', ')}` : 'Nothing to remove.');
   return 0;
 }
 
-function runDoctor() {
+function runDoctor(scheduler) {
   const config = requireConfig();
   const remote = git(config.contextDir, ['config', '--get', 'remote.origin.url']);
   console.log(`Device: ${config.device}`);
@@ -346,7 +362,57 @@ function runDoctor() {
     const rules = 'rules' in item ? `, sync rule ${state(item.rules)}` : '';
     console.log(`${item.name}: hook ${state(item.hook)}, skill ${state(item.skill)}${rules}${problem}`);
   }
+  try {
+    printReviewStatus(config, scheduler, config.review !== undefined);
+  } catch (err) {
+    console.log(`Review problem: ${err.message}`);
+  }
   return 0;
+}
+
+function printReviewStatus(config, scheduler, queryTask = true) {
+  const review = resolveReviewConfig(config);
+  const { lastRunAt, findingCount } = reviewStatusData();
+  const registered = queryTask ? isReviewTaskRegistered(scheduler) : false;
+  console.log(`Review: ${review.enabled ? 'enabled' : 'disabled'} (${review.every} at ${review.at}${review.every === 'weekly' ? ', Mondays' : ''})`);
+  console.log(`Review task: ${registered ? 'registered' : 'not registered'}`);
+  console.log(`Review last run: ${lastRunAt ?? 'never'}, ${findingCount} finding(s)`);
+}
+
+function disableReview(config, scheduler) {
+  const review = { ...resolveReviewConfig(config), enabled: false };
+  removeReviewTask(scheduler);
+  saveConfig({ ...config, review });
+}
+
+function runReviewCommand(positionals, values, scheduler) {
+  const config = requireConfig();
+  switch (positionals[0]) {
+    case undefined: {
+      const report = runReview(config, { since: values.since });
+      if (!values.quiet) console.log(values.json ? JSON.stringify(report, null, 2) : formatReview(report));
+      return 0;
+    }
+    case 'enable': {
+      const previous = resolveReviewConfig(config);
+      const review = resolveReviewConfig({ review: { enabled: true, every: values.every ?? previous.every, at: values.at ?? previous.at } });
+      const next = { ...config, review };
+      validateConfig(next, git);
+      registerReviewTask(review, scheduler);
+      saveConfig(next);
+      console.log(`Review enabled: ${review.every} at ${review.at}${review.every === 'weekly' ? ' on Mondays' : ''}.`);
+      return 0;
+    }
+    case 'disable':
+      disableReview(config, scheduler);
+      console.log('Review disabled.');
+      return 0;
+    case 'status':
+      printReviewStatus(config, scheduler);
+      return 0;
+    default:
+      throw new Error('Usage: pctx review [enable|disable|status]');
+  }
 }
 
 function readHookInput() {
@@ -550,7 +616,7 @@ function runScan(values) {
   return code;
 }
 
-function dispatch(command, positionals, values) {
+function dispatch(command, positionals, values, scheduler) {
   switch (command) {
     case 'setup':
       return runSetup(positionals, values);
@@ -559,9 +625,11 @@ function dispatch(command, positionals, values) {
     case 'install':
       return runInstall();
     case 'uninstall':
-      return runUninstall();
+      return runUninstall(scheduler);
     case 'doctor':
-      return runDoctor();
+      return runDoctor(scheduler);
+    case 'review':
+      return runReviewCommand(positionals, values, scheduler);
     case 'session-path':
       return runSessionPath(values);
     case 'sync':
@@ -574,7 +642,7 @@ function dispatch(command, positionals, values) {
   }
 }
 
-export async function main(argv) {
+export async function main(argv, { scheduler } = {}) {
   // Checked before parseArgs: a bad flag must not make the hook exit non-zero.
   if (argv[0] === 'hook') return runHook(argv.slice(1));
   try {
@@ -584,7 +652,7 @@ export async function main(argv) {
       console.log(USAGE);
       return 0;
     }
-    return dispatch(command, rest, values);
+    return dispatch(command, rest, values, scheduler);
   } catch (err) {
     console.error(`pctx: ${err.message}`);
     return 1;
