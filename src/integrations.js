@@ -22,7 +22,7 @@ const PLUGIN_NAME = 'portable-context';
 const SKILL_DESCRIPTION =
   'Save this session\'s decisions and state to the user\'s portable context repo and team repos, or share a project with a team. Use only when the user explicitly asks to save the context or session, or to share the project with a team (for example "guarda el contexto", "save context" or "comparte este proyecto con el team").';
 
-function cliPath() {
+export function cliPath() {
   return fileURLToPath(new URL('../bin/pctx.js', import.meta.url)).replaceAll('\\', '/');
 }
 

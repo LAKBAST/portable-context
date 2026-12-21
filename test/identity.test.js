@@ -162,7 +162,7 @@ test('pathsOverlap detects symlinks, trailing slashes, and nested directories', 
   const realDir = path.join(root, 'real-context');
   fs.mkdirSync(realDir);
   const linkDir = path.join(root, 'link-context');
-  fs.symlinkSync(realDir, linkDir);
+  fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
 
   assert.ok(pathsOverlap(realDir, linkDir));
   assert.ok(pathsOverlap(`${realDir}/`, linkDir));

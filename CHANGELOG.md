@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in local review of Claude Code and Codex sessions for unsaved work and missing project notes, with scoped findings, metadata-only reports, optional daily or weekly scheduling per device, and a short hook reminder.
+
 ### Fixed
 
 - Concurrent SessionStart hooks, saves, and scans serialize Git operations per context repository, including team and isolated private repos. Busy hooks fall back to local context with a warning after a bounded wait, and locks left by dead processes are recovered automatically.

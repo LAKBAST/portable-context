@@ -525,6 +525,31 @@ export function resolveHookRefreshSeconds(config) {
   return raw;
 }
 
+export function resolveReviewConfig(config) {
+  const raw = config?.review;
+  if (raw === undefined) return { enabled: false, every: 'daily', at: '21:00' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid review in config.json: expected an object');
+  }
+  for (const key of Object.keys(raw)) {
+    if (!['enabled', 'every', 'at'].includes(key)) {
+      throw new Error(`Unknown key "${key}" in review in config.json`);
+    }
+  }
+  if (typeof raw.enabled !== 'boolean') {
+    throw new Error('Invalid review.enabled in config.json: expected a boolean');
+  }
+  const every = raw.every === undefined ? 'daily' : raw.every;
+  const at = raw.at === undefined ? '21:00' : raw.at;
+  if (every !== 'daily' && every !== 'weekly') {
+    throw new Error('Invalid review.every in config.json: expected "daily" or "weekly"');
+  }
+  if (typeof at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)) {
+    throw new Error('Invalid review.at in config.json: expected HH:MM (24-hour clock)');
+  }
+  return { enabled: raw.enabled, every, at };
+}
+
 export function validateConfig(config, gitFn = null) {
   if (!config || typeof config !== 'object') {
     return {
@@ -534,6 +559,7 @@ export function validateConfig(config, gitFn = null) {
       limits: { ...DEFAULT_LIMITS },
       staleSaveDays: DEFAULT_STALE_SAVE_DAYS,
       hookRefreshSeconds: DEFAULT_HOOK_REFRESH_SECONDS,
+      review: resolveReviewConfig(null),
     };
   }
   const mode = config.projectIdentity ?? 'legacy';
@@ -543,6 +569,7 @@ export function validateConfig(config, gitFn = null) {
   const limits = resolveLimits(config);
   const staleSaveDays = resolveStaleSaveDays(config);
   const hookRefreshSeconds = resolveHookRefreshSeconds(config);
+  const review = resolveReviewConfig(config);
   resolveScanRules(config.scanRules, 'scanRules in config.json');
   const teams = Array.isArray(config.teams) ? config.teams : [];
   const seenNames = new Set();
@@ -627,7 +654,7 @@ export function validateConfig(config, gitFn = null) {
   for (const team of teams) {
     teamAliases.set(team.name, validateAliases(team.aliases, `teams[${team.name}].aliases`, isolatedTeams, team));
   }
-  return { mode, personalAliases, teamAliases, limits, staleSaveDays, hookRefreshSeconds };
+  return { mode, personalAliases, teamAliases, limits, staleSaveDays, hookRefreshSeconds, review };
 }
 
 export function validatePrivateDestination(config, team, gitFn) {
