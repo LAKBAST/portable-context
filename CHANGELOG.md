@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-22
 
 ### Added
 
@@ -80,6 +80,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - First release: one private git repo of markdown context loaded into Claude Code and Codex through a SessionStart hook, with a save skill, `setup`, `install`, `uninstall`, `doctor`, `session-path`, `sync` and `scan` commands, and secret scanning before each commit.
 
+[0.7.0]: https://github.com/LAKBAST/portable-context/releases/tag/v0.7.0
 [0.6.0]: https://github.com/LAKBAST/portable-context/releases/tag/v0.6.0
 [0.5.0]: https://github.com/LAKBAST/portable-context/releases/tag/v0.5.0
 [0.4.0]: https://github.com/LAKBAST/portable-context/releases/tag/v0.4.0
