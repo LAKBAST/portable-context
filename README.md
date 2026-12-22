@@ -260,6 +260,24 @@ How isolated teams behave across commands:
 - **Explicit maintenance from an unrelated `cwd`**: to maintain an isolated team from outside its repositories (for example from `~`), pass `--team <name>` (for example `pctx sync --team acme`, `pctx scan --team acme`, or `pctx session-path --team acme --project git.acme.example/platform/api [--private]`).
 - **Fail-safe errors**: if two teams match the same remote (ambiguous scope) or a configured scope/destination is invalid, commands fail safely without falling back to the personal repo.
 
+## Limit pctx to some projects
+
+On a computer you also use for other work, you can restrict `pctx` to the projects of one or more owners, organizations or hosts. It is off by default and configured per device:
+
+```sh
+pctx setup <same-url> --allow-namespace github.com/acme
+```
+
+This saves `"allowedNamespaces": ["github.com/acme"]` in `~/.pctx/config.json`. Repeat the flag for several entries; passing it again replaces the list, and removing the key allows every project again. Entries follow the same rules as team `namespaces`, including exact path casing.
+
+When the `origin` remote of the working directory is not under an allowed namespace, or there is no remote:
+
+- `pctx hook` prints nothing and does not pull or push any context repo, so the session starts without your context.
+- `pctx session-path`, `pctx sync` and `pctx team share` fail with `Not allowed here`, so the save skill stops at its first step. There is no override flag; to allow a project, add it to the list.
+- `pctx review` counts its sessions as having no project and does not report them.
+
+The context repo and the team clones are always allowed as working directories, so you can run `pctx sync` inside them. The check looks at the working directory, not at what the notes say; for that, see [Blocked terms](#blocked-terms).
+
 ## Compatibility
 
 - **Legacy configs (`0.5.0` and earlier)**: configs without `projectIdentity` or team `isolated`/`remotes`/`namespaces` keep the exact legacy basename behavior.
@@ -271,7 +289,7 @@ How isolated teams behave across commands:
 
 | Command | What it does |
 | --- | --- |
-| `pctx setup <git-url> [--dir] [--device] [--author] [--skill-name] [--project-identity]` | Clone (and seed if empty) the context repo, save config, install hook and skill |
+| `pctx setup <git-url> [--dir] [--device] [--author] [--skill-name] [--project-identity] [--allow-namespace] [--blocked-term]` | Clone (and seed if empty) the context repo, save config, install hook and skill |
 | `pctx team add <name> <git-url> [--dir] [--author] [--isolated] [--remote] [--namespace] [--private-dir] [--private-url]` | Clone (and seed if empty) a team repo and add it to the config |
 | `pctx team share <name> [--project] [--cwd]` | Share a project with a team by creating its notes in the team repo |
 | `pctx team remove <name>` / `pctx team list` | Stop loading a team (its clone is kept) / list teams |
@@ -286,7 +304,7 @@ How isolated teams behave across commands:
 | `pctx review enable [--every daily\|weekly] [--at HH:MM]` | Enable or replace the scheduled review on this device |
 | `pctx review disable` / `pctx review status` | Remove the schedule / show settings, task registration, last run and finding count |
 
-`sync` exit codes: 0 success; 2 a possible secret or configured personal-data match was found (nothing is committed or pushed in that repo, findings are listed as `file:line (rule)` without the value); 1 pull or push failed (`local-only: ...` on stderr, the commit is kept locally). With teams, the worst result of all repos sets the exit code.
+`sync` exit codes: 0 success; 2 a possible secret, configured personal-data match or blocked term was found (nothing is committed or pushed in that repo, findings are listed as `file:line (rule)` without the value); 1 pull or push failed (`local-only: ...` on stderr, the commit is kept locally). With teams, the worst result of all repos sets the exit code.
 
 Settings files are edited conservatively: other keys and hooks are preserved, invalid JSON is left unchanged and the command fails, the first change creates `<file>.pctx-backup`, and an existing `SKILL.md` that lacks `managed-by: portable-context` is never overwritten.
 
@@ -337,6 +355,23 @@ Validation and safety guarantees:
 - Rule names and types are validated up front (`setup`, `team add`, `scan`, `sync`, `doctor`): unknown rule IDs, non-array values, or `privateScanRules` without a `privateDir` fail before any commit or push runs.
 - Findings block only the affected repository (without committing or pushing it), exit with code `2`, and print `<file>:<line> (<rule>)` without printing the detected value.
 - Arbitrary user-defined regexes are not supported.
+
+### Blocked terms
+
+You can also list words that must never reach your context repos, such as the name of another client or employer. It is off by default and configured per device:
+
+```sh
+pctx setup <same-url> --blocked-term acme --blocked-term "Project Phoenix"
+```
+
+This saves `"blockedTerms": ["acme", "Project Phoenix"]` in `~/.pctx/config.json`; passing the flag again replaces the list. The list stays on the device and is never synced.
+
+- It applies to the personal repo and to every team. A team entry with its own `"blockedTerms"` uses that list instead, for its shared and its private repo; `[]` turns the check off for that team.
+- `pctx scan` and `pctx sync` check added lines and the names of new files, and `sync` also checks the `-m` message. A match blocks that repo like a secret does: exit code `2`, nothing committed, and `<file>:<line> (blocked-term)` in the output.
+- Terms match whole words, ignoring case and accents: `acme` matches `ACME-api` and `acme.example` but not `acmeology`. Spaces, hyphens and underscores inside a term are interchangeable.
+- Text that is already in the repo is not checked.
+
+This catches the words you list, not the subject: a note that describes the same client without naming it is not detected. The save skill also tells the agent to write only about the current project.
 
 ## What is synced, and what is not
 

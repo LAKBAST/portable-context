@@ -19,6 +19,7 @@ import {
   resolveScope,
   saveConfig,
   scan,
+  scopeDenial,
   sessionPath,
   setupContextRepo,
   shareProject,
@@ -30,17 +31,17 @@ import {
   validatePrivateDestination,
 } from './context.js';
 import { install, removeSkill, status, uninstall } from './integrations.js';
-import { resolveReviewConfig } from './identity.js';
+import { parseNamespace, resolveReviewConfig } from './identity.js';
 import { formatReview, reviewStatusData, runReview } from './review.js';
 import { isReviewTaskRegistered, registerReviewTask, removeReviewTask } from './scheduler.js';
-import { isPersonalDataRule } from './secrets.js';
+import { BLOCKED_TERM_RULE, isPersonalDataRule } from './secrets.js';
 
 const DEFAULT_SKILL = 'save-context';
 
 const USAGE = `Usage: pctx <command> [options]
 
 Commands:
-  setup <git-url> [--dir <path>] [--device <name>] [--author <name>] [--skill-name <name>] [--project-identity <legacy|remote>]
+  setup <git-url> [--dir <path>] [--device <name>] [--author <name>] [--skill-name <name>] [--project-identity <legacy|remote>] [--allow-namespace <prefix>]... [--blocked-term <text>]...
                  Clone or seed the context repo and install the integrations
   team add <name> <git-url> [--dir <path>] [--author <name>] [--isolated] [--remote <url>]... [--namespace <prefix>]... [--private-dir <path>] [--private-url <url>]
                  Clone or seed a team repo shared with other people
@@ -78,6 +79,8 @@ const OPTIONS = {
   isolated: { type: 'boolean' },
   remote: { type: 'string', multiple: true },
   namespace: { type: 'string', multiple: true },
+  'allow-namespace': { type: 'string', multiple: true },
+  'blocked-term': { type: 'string', multiple: true },
   'private-dir': { type: 'string' },
   'private-url': { type: 'string' },
   project: { type: 'string' },
@@ -99,8 +102,13 @@ function requireConfig() {
   return config;
 }
 
+function requireAllowedScope(config, values) {
+  const denial = scopeDenial(config, { cwd: resolve(values.cwd ?? process.cwd()), project: values.project });
+  if (denial) throw new Error(`Not allowed here: ${denial}. Nothing was saved or synced`);
+}
+
 function formatFindings(findings) {
-  return findings.map(({ file, line, rule }) => `${file}:${line} (${rule})`).join('\n');
+  return findings.map(({ file, line, rule }) => `${file}${line ? `:${line}` : ''} (${rule})`).join('\n');
 }
 
 function printInstalled(names) {
@@ -122,6 +130,11 @@ function runSetup(positionals, values) {
     throw new Error(`Invalid --project-identity "${projectIdentity}" (expected "legacy" or "remote")`);
   }
   const author = values.author ?? previous?.author;
+  const allowedNamespaces = values['allow-namespace']?.map((item) => {
+    const parsed = parseNamespace(item);
+    if (!parsed) throw new Error(`Invalid --allow-namespace "${redactUrl(item)}"`);
+    return parsed.canonical;
+  });
   const config = {
     ...previous,
     contextDir: resolve(values.dir ?? previous?.contextDir ?? join(configDir(), 'context')),
@@ -129,6 +142,8 @@ function runSetup(positionals, values) {
     skillName: slug(values['skill-name'] ?? previous?.skillName ?? DEFAULT_SKILL),
     ...(projectIdentity ? { projectIdentity } : {}),
     ...(author ? { author: slug(author) } : {}),
+    ...(allowedNamespaces ? { allowedNamespaces } : {}),
+    ...(values['blocked-term'] ? { blockedTerms: values['blocked-term'] } : {}),
   };
   validateConfig(config, git);
   const { seeded } = setupContextRepo(url, config.contextDir);
@@ -217,6 +232,7 @@ function teamAdd([name, url], values) {
 function teamShare([name], values) {
   if (!name) throw new Error('Usage: pctx team share <name> [--project <name>] [--cwd <path>]');
   const config = requireConfig();
+  requireAllowedScope(config, values);
   const team = findTeam(config, name);
   if (!team) throw new Error(`No team named ${slug(name)}. Add it with: pctx team add <name> <git-url>`);
   const cwd = resolve(values.cwd ?? process.cwd());
@@ -318,6 +334,8 @@ function runDoctor(scheduler) {
   const aliasCount = Object.keys(config.aliases ?? {}).length;
   if (aliasCount) console.log(`Aliases: ${aliasCount}`);
   if (config.author) console.log(`Author: ${config.author}`);
+  if (Array.isArray(config.blockedTerms)) console.log(`Blocked terms: ${config.blockedTerms.length}`);
+  if (Array.isArray(config.allowedNamespaces)) console.log(`Allowed namespaces: ${config.allowedNamespaces.map((ns) => redactUrl(String(ns))).join(', ')}`);
   if (Array.isArray(config.scanRules) && config.scanRules.length) {
     console.log(`Scan rules (context): ${config.scanRules.join(', ')}`);
   }
@@ -336,6 +354,7 @@ function runDoctor(scheduler) {
     console.log(
       `Team ${team.name}: ${redactUrl(team.url)} (${found ? team.dir : `missing clone at ${team.dir}`})${tagText}`,
     );
+    if (Array.isArray(team.blockedTerms)) console.log(`Team ${team.name} blocked terms: ${team.blockedTerms.length}`);
     if (Array.isArray(team.scanRules) && team.scanRules.length) {
       console.log(`Team ${team.name} scan rules: ${team.scanRules.join(', ')}`);
     }
@@ -454,6 +473,10 @@ function runHook(args) {
       const deadline = hookDeadline();
       const input = readHookInput();
       const workDir = hookWorkDir(input, antigravity);
+      if (scopeDenial(config, { cwd: workDir })) {
+        printHookOutput('', antigravity);
+        return 0;
+      }
       const compact = input.source === 'compact';
       const resolved = resolveScope(config, { cwd: workDir, allowConflict: true });
       const refreshOpts = { compact, intervalSeconds: resolveHookRefreshSeconds(config) };
@@ -501,6 +524,7 @@ function runHook(args) {
 
 function runSessionPath(values) {
   const config = requireConfig();
+  requireAllowedScope(config, values);
   const cwd = resolve(values.cwd ?? process.cwd());
   const resolved = resolveScope(config, {
     cwd,
@@ -571,8 +595,14 @@ function reportSync(result, prefix) {
     return 0;
   }
   if (result.status === 'blocked') {
-    const hasPii = result.findings.some((f) => isPersonalDataRule(f.rule));
-    const kind = hasPii ? 'possible secrets or personal data' : 'possible secrets';
+    const isTerm = (f) => f.rule.startsWith(BLOCKED_TERM_RULE);
+    const kinds = [
+      result.findings.some((f) => isPersonalDataRule(f.rule))
+        ? 'possible secrets or personal data'
+        : result.findings.some((f) => !isTerm(f)) && 'possible secrets',
+      result.findings.some(isTerm) && 'blocked terms',
+    ];
+    const kind = kinds.filter(Boolean).join(' and ');
     console.error(`${prefix}blocked: ${kind} found, nothing was committed\n${formatFindings(result.findings)}`);
     return 2;
   }
@@ -582,6 +612,7 @@ function reportSync(result, prefix) {
 
 function runSync(values) {
   const config = requireConfig();
+  requireAllowedScope(config, values);
   const all = targetRepos(config, values);
   let code = 0;
   for (const { label, dir, team, privateOf, scanRules } of all) {
@@ -605,7 +636,7 @@ function runScan(values) {
   let code = 0;
   for (const { label, dir, scanRules } of all) {
     const prefix = all.length > 1 ? `${label}: ` : '';
-    const findings = scan(dir, { rules: scanRules });
+    const findings = scan(dir, { rules: scanRules, config });
     if (!findings.length) {
       console.log(`${prefix}clean`);
       continue;
