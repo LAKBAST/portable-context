@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Opt-in local review of Claude Code and Codex sessions for unsaved work and missing project notes, with scoped findings, metadata-only reports, optional daily or weekly scheduling per device, and a short hook reminder.
 - Opt-in `allowedNamespaces` (`pctx setup --allow-namespace`) to limit pctx to some projects on a device. Elsewhere the hook loads and refreshes nothing, and `session-path`, `sync` and `team share` refuse to run.
+- Opt-in `blockedTerms` (`pctx setup --blocked-term`), globally or per team. `scan` and `sync` block added lines, new file names and commit messages that contain a listed word. The save skill tells the agent to write only about the current project.
 
 ### Fixed
 

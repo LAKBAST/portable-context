@@ -108,6 +108,39 @@ export function resolveScanRules(rules, label = 'scanRules') {
   return resolved;
 }
 
+export const BLOCKED_TERM_RULE = 'blocked-term';
+
+// Case and accents never decide whether a term matches.
+function foldText(text) {
+  return String(text).normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+}
+
+export function resolveBlockedTerms(terms, label = 'blockedTerms') {
+  if (terms === undefined) return [];
+  if (!Array.isArray(terms)) throw new Error(`${label} must be an array of words or phrases`);
+  for (const term of terms) {
+    if (typeof term !== 'string' || !/[\p{L}\p{N}]/u.test(term)) {
+      throw new Error(`${label} entries must be text with at least one letter or number`);
+    }
+  }
+  return terms;
+}
+
+// Matches whole words, so "acme" is found in "acme-api" and "acme.example" but not in "acmeology".
+// Spaces, hyphens and underscores inside a term are interchangeable.
+export function blockedTermMatcher(terms, label) {
+  const patterns = resolveBlockedTerms(terms, label).map((term) => {
+    const words = foldText(term).split(/[\s_-]+/).filter(Boolean);
+    const source = words.map((word) => word.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('[\\s_-]+');
+    return new RegExp(`(?<![\\p{L}\\p{N}])${source}(?![\\p{L}\\p{N}])`, 'u');
+  });
+  return (text) => {
+    if (!patterns.length) return false;
+    const folded = foldText(text);
+    return patterns.some((pattern) => pattern.test(folded));
+  };
+}
+
 function matchedCredentialRules(text) {
   const rules = RULES.filter(([, pattern]) => pattern.test(text)).map(([id]) => id);
   // A specific rule already names the problem; the generic one would only repeat it.
@@ -135,8 +168,9 @@ function parseNewPath(header) {
   return path.startsWith('b/') ? path.slice(2) : path;
 }
 
-export function scanDiff(diffText, { rules = [] } = {}) {
+export function scanDiff(diffText, { rules = [], blockedTerms = [] } = {}) {
   const enabledPersonalRules = resolveScanRules(rules, 'scanDiff rules');
+  const hasBlockedTerm = blockedTermMatcher(blockedTerms);
   const findings = [];
   let file = null;
   let lineNo = 0;
@@ -175,6 +209,7 @@ export function scanDiff(diffText, { rules = [] } = {}) {
     if (!inHunk) continue;
     if (line[0] === '+') {
       for (const rule of matchedRules(line.slice(1), enabledPersonalRules)) findings.push({ file, line: lineNo, rule });
+      if (hasBlockedTerm(line.slice(1))) findings.push({ file, line: lineNo, rule: BLOCKED_TERM_RULE });
       lineNo += 1;
       newLeft -= 1;
     } else if (line[0] === '-') {

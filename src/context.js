@@ -27,7 +27,7 @@ import {
   validateConfig,
   validatePrivateDestination,
 } from './identity.js';
-import { resolveScanRules, scanDiff } from './secrets.js';
+import { BLOCKED_TERM_RULE, blockedTermMatcher, resolveScanRules, scanDiff } from './secrets.js';
 import { withGitLock } from './repo-lock.js';
 
 export {
@@ -1409,7 +1409,15 @@ function repoScanRulesForDir(config, dir) {
   return [];
 }
 
-function stagedFindings(dir, { rules = [] } = {}) {
+// A team's own list replaces the global one, for its shared and its private repo.
+function blockedTermsForDir(config, dir) {
+  const target = normalizeRealPath(dir);
+  const owner = teamList(config).find((team) =>
+    [team.dir, team.privateDir].some((repo) => repo && normalizeRealPath(repo) === target));
+  return owner?.blockedTerms ?? config?.blockedTerms ?? [];
+}
+
+function stagedFindings(dir, { rules = [], blockedTerms = [] } = {}) {
   const resolvedRules = resolveScanRules(rules, 'scanRules');
   const add = git(dir, ['add', '-A']);
   if (!add.ok) throw new Error(`git add failed: ${redactText(firstLine(add.stderr))}`);
@@ -1420,13 +1428,22 @@ function stagedFindings(dir, { rules = [] } = {}) {
     '--src-prefix=a/', '--dst-prefix=b/',
   ]);
   if (!diff.ok) throw new Error(`git diff failed: ${redactText(firstLine(diff.stderr))}`);
-  return scanDiff(diff.stdout, { rules: resolvedRules });
+  const findings = scanDiff(diff.stdout, { rules: resolvedRules, blockedTerms });
+  if (!blockedTerms.length) return findings;
+  // Session files carry the project name, so new file names are checked too.
+  const names = git(dir, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=A']);
+  if (!names.ok) throw new Error(`git diff failed: ${redactText(firstLine(names.stderr))}`);
+  const hasBlockedTerm = blockedTermMatcher(blockedTerms);
+  for (const file of names.stdout.split('\0').filter(Boolean)) {
+    if (hasBlockedTerm(file)) findings.push({ file, line: null, rule: `${BLOCKED_TERM_RULE} in file name` });
+  }
+  return findings;
 }
 
-export function scan(dir, { rules = [] } = {}) {
+export function scan(dir, { rules = [], config = null } = {}) {
   return withRepoLock(dir, () => {
     try {
-      return stagedFindings(dir, { rules });
+      return stagedFindings(dir, { rules, blockedTerms: blockedTermsForDir(config, dir) });
     } finally {
       git(dir, ['reset', '-q']);
     }
@@ -1453,7 +1470,11 @@ export function sync(config, message, dir = config.contextDir, { isolated = fals
 }
 
 function syncLocked(config, message, dir, { isolated, rules }) {
-  const findings = stagedFindings(dir, { rules });
+  const blockedTerms = blockedTermsForDir(config, dir);
+  const findings = stagedFindings(dir, { rules, blockedTerms });
+  if (message && blockedTermMatcher(blockedTerms)(message)) {
+    findings.push({ file: 'commit message', line: null, rule: BLOCKED_TERM_RULE });
+  }
   if (findings.length) {
     git(dir, ['reset', '-q']);
     return { status: 'blocked', findings };
