@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import {
   configDir, git, isSafeRepoFile, latestProjectSave, localCalendarDay, parseSessionDate,
-  projectContextRepos, resolveScope, reviewScopeKey, teamList, validateConfig, validatePrivateDestination,
+  projectContextRepos, resolveScope, reviewScopeKey, scopeDenial, teamList, validateConfig, validatePrivateDestination,
 } from './context.js';
 import { isInsideDir } from './identity.js';
 import { withDirectoryLock } from './repo-lock.js';
@@ -122,6 +122,8 @@ function resolveSession(config, cwd, excluded) {
     if (!cwd || !statSync(cwd).isDirectory() || excluded.some((dir) => isInsideDir(cwd, dir))) return null;
     // Scratch folders and other directories outside a git repository are not projects.
     if (!git(cwd, ['rev-parse', '--is-inside-work-tree']).ok) return null;
+    // Work that pctx is configured not to save is not pending work.
+    if (scopeDenial(config, { cwd })) return null;
     const resolved = resolveScope(config, { cwd });
     return resolved.projectId && !resolved.conflict ? resolved : null;
   } catch {

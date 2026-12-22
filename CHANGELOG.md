@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - Opt-in local review of Claude Code and Codex sessions for unsaved work and missing project notes, with scoped findings, metadata-only reports, optional daily or weekly scheduling per device, and a short hook reminder.
+- Opt-in `allowedNamespaces` (`pctx setup --allow-namespace`) to limit pctx to some projects on a device. Elsewhere the hook loads and refreshes nothing, and `session-path`, `sync` and `team share` refuse to run.
 
 ### Fixed
 

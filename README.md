@@ -260,6 +260,24 @@ How isolated teams behave across commands:
 - **Explicit maintenance from an unrelated `cwd`**: to maintain an isolated team from outside its repositories (for example from `~`), pass `--team <name>` (for example `pctx sync --team acme`, `pctx scan --team acme`, or `pctx session-path --team acme --project git.acme.example/platform/api [--private]`).
 - **Fail-safe errors**: if two teams match the same remote (ambiguous scope) or a configured scope/destination is invalid, commands fail safely without falling back to the personal repo.
 
+## Limit pctx to some projects
+
+On a computer you also use for other work, you can restrict `pctx` to the projects of one or more owners, organizations or hosts. It is off by default and configured per device:
+
+```sh
+pctx setup <same-url> --allow-namespace github.com/acme
+```
+
+This saves `"allowedNamespaces": ["github.com/acme"]` in `~/.pctx/config.json`. Repeat the flag for several entries; passing it again replaces the list, and removing the key allows every project again. Entries follow the same rules as team `namespaces`, including exact path casing.
+
+When the `origin` remote of the working directory is not under an allowed namespace, or there is no remote:
+
+- `pctx hook` prints nothing and does not pull or push any context repo, so the session starts without your context.
+- `pctx session-path`, `pctx sync` and `pctx team share` fail with `Not allowed here`, so the save skill stops at its first step. There is no override flag; to allow a project, add it to the list.
+- `pctx review` counts its sessions as having no project and does not report them.
+
+The context repo and the team clones are always allowed as working directories, so you can run `pctx sync` inside them. The check looks at the working directory, not at what the notes say.
+
 ## Compatibility
 
 - **Legacy configs (`0.5.0` and earlier)**: configs without `projectIdentity` or team `isolated`/`remotes`/`namespaces` keep the exact legacy basename behavior.
@@ -271,7 +289,7 @@ How isolated teams behave across commands:
 
 | Command | What it does |
 | --- | --- |
-| `pctx setup <git-url> [--dir] [--device] [--author] [--skill-name] [--project-identity]` | Clone (and seed if empty) the context repo, save config, install hook and skill |
+| `pctx setup <git-url> [--dir] [--device] [--author] [--skill-name] [--project-identity] [--allow-namespace]` | Clone (and seed if empty) the context repo, save config, install hook and skill |
 | `pctx team add <name> <git-url> [--dir] [--author] [--isolated] [--remote] [--namespace] [--private-dir] [--private-url]` | Clone (and seed if empty) a team repo and add it to the config |
 | `pctx team share <name> [--project] [--cwd]` | Share a project with a team by creating its notes in the team repo |
 | `pctx team remove <name>` / `pctx team list` | Stop loading a team (its clone is kept) / list teams |

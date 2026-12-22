@@ -12,11 +12,13 @@ import {
   isCanonicalProjectId,
   isInsideDir,
   localProjectId,
+  matchesNamespace,
   normalizeRealPath,
   parseRemote,
   redactText,
   redactUrl,
   remoteProjectId,
+  resolveAllowedNamespaces,
   resolveHookRefreshSeconds,
   resolveLimits,
   resolveStaleSaveDays,
@@ -407,6 +409,29 @@ function inspectCwd(config, cwd) {
   const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
   const folderName = topRes.ok && topRes.stdout.trim() ? basename(topRes.stdout.trim()) : basename(resolve(cwd));
   return { exists: true, ownerTeam, rawOrigin, parsedOrigin, folderName };
+}
+
+function remoteDenial(parsed, allowed) {
+  if (allowed.some((ns) => matchesNamespace(parsed, ns))) return null;
+  const hint = allowed.some((ns) => matchesNamespace(parsed, ns, { caseInsensitivePath: true }))
+    ? ' (it differs only in path casing)'
+    : '';
+  return `${parsed.canonical} is not in allowedNamespaces in config.json${hint}`;
+}
+
+// Why pctx must not load or save context here, or null when it may. The context and team
+// clones are always allowed, so they can be maintained from inside.
+export function scopeDenial(config, { cwd, project } = {}) {
+  const allowed = resolveAllowedNamespaces(config);
+  if (!allowed) return null;
+  const info = inspectCwd(config, cwd);
+  if (!info.ownerTeam && !(info.exists && isInsideDir(cwd, config.contextDir))) {
+    if (!info.parsedOrigin) return `${cwd} has no usable origin remote to match against allowedNamespaces in config.json`;
+    const denial = remoteDenial(info.parsedOrigin, allowed);
+    if (denial) return denial;
+  }
+  const target = project === undefined ? null : parseRemote(project, { allowShorthand: true });
+  return target ? remoteDenial(target, allowed) : null;
 }
 
 function checkIsolatedProjectCollision(config, projectValue, isolatedTeams) {

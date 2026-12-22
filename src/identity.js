@@ -550,6 +550,20 @@ export function resolveReviewConfig(config) {
   return { enabled: raw.enabled, every, at };
 }
 
+// null means unrestricted; a configured list must name at least one namespace.
+export function resolveAllowedNamespaces(config) {
+  const raw = config?.allowedNamespaces;
+  if (raw === undefined) return null;
+  if (!Array.isArray(raw) || !raw.length) {
+    throw new Error('Invalid allowedNamespaces in config.json: expected a non-empty array (remove the key to allow every project)');
+  }
+  return raw.map((item) => {
+    const parsed = parseNamespace(item);
+    if (!parsed) throw new Error(`Invalid namespace "${redactUrl(String(item))}" in allowedNamespaces in config.json`);
+    return parsed;
+  });
+}
+
 export function validateConfig(config, gitFn = null) {
   if (!config || typeof config !== 'object') {
     return {
@@ -571,6 +585,7 @@ export function validateConfig(config, gitFn = null) {
   const hookRefreshSeconds = resolveHookRefreshSeconds(config);
   const review = resolveReviewConfig(config);
   resolveScanRules(config.scanRules, 'scanRules in config.json');
+  resolveAllowedNamespaces(config);
   const teams = Array.isArray(config.teams) ? config.teams : [];
   const seenNames = new Set();
   for (const team of teams) {
