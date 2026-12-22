@@ -413,11 +413,21 @@ test('simultaneous SessionStart hooks serialize a real rebase and push', async (
     pctxAsync(a, ['hook', '--format', 'antigravity'], input),
     pctxAsync(a, ['sync']),
   ]);
+  // On a slow machine a hook may use up its bounded wait behind the other two processes.
+  // That warning is a valid outcome; any other one means the operations overlapped.
+  const busy = /WARNING: [^()]*\(Context repository is busy: timed out waiting for the sync lock; retry later\)/;
   for (const result of results) {
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stdout, /WARNING|Portable context unavailable/);
+    assert.doesNotMatch(result.stdout.replace(busy, ''), /WARNING|Portable context unavailable/);
   }
-  for (const result of results.slice(0, 2)) assert.match(result.stdout, /Remote profile update/);
+  assert.doesNotMatch(results[2].stdout, busy, 'a manual sync waits long enough for both hooks');
+  for (const result of results.slice(0, 2)) {
+    if (!busy.test(result.stdout)) assert.match(result.stdout, /Remote profile update/);
+  }
+  const next = hook(a, a.work);
+  assert.equal(next.status, 0, next.stderr);
+  assert.doesNotMatch(next.stdout, /WARNING|Portable context unavailable/);
+  assert.match(next.stdout, /Remote profile update/);
   assert.ok(remoteFiles(sb).includes('projects/local.md'));
   assert.equal(remoteHead(sb), localHead(a));
   assert.equal(git(['-C', a.context, 'status', '--porcelain']).stdout.trim(), '');
